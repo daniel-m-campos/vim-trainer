@@ -15,8 +15,12 @@ from vimtrainer_model.constants import (
     DAY,
     FOCUS_HISTORY_MAX,
     IN_ROTATION,
+    MASTER_EFF,
+    MASTERED_LIKE,
     REVIEW_FAIL_FACTOR,
     REVIEW_KEYS,
+    TEST_PASS,
+    TEST_SIZE,
     Status,
 )
 from vimtrainer_model.graph import record_skills
@@ -48,7 +52,10 @@ def apply_attempt(state: dict, record: dict, graph: dict) -> dict:
         Current ModelState (not modified).
     record : dict
         AttemptRecord. ``skill`` may name several skills joined by '+' (composites);
-        every named skill is credited. The app also writes three optional fields that the
+        every named skill is credited. ``test`` (a number, the test's start time) tags an
+        attempt of a skill test: the attempt counts like any other, and the one that
+        completes the test masters the skill when the test is passed (``skill_test_result``).
+        The app also writes three optional fields that the
         model ignores and logs unchanged: ``seq`` (str, the player's normalised keys),
         ``beatPar`` (bool, ok and keys < par) and ``flag`` (dict with ``reason`` and an
         optional ``note``, set when the player reports the exercise). ``vectors.digest``
@@ -98,6 +105,37 @@ def rebuild(log: list[dict], graph: dict) -> dict:
     return state
 
 
+def skill_test_records(log: list[dict], record: dict) -> list[dict]:
+    """The attempts of the skill test ``record`` belongs to, in log order: same test id,
+    skill and language. Empty when ``record`` is not a test attempt."""
+    test = record.get("test")
+    if test is None:
+        return []
+    return [r for r in log if r.get("test") == test and r["skill"] == record["skill"] and r["lang"] == record["lang"]]
+
+
+def skill_test_result(records: list[dict]) -> dict:
+    """Where a skill test stands after ``records`` (its attempts so far).
+
+    Returns
+    -------
+    dict
+        ``{"taken", "right", "done", "passed"}``. An attempt is right when it is ok and
+        counted (no hint, no retry). The test is done after ``TEST_SIZE`` attempts, or
+        sooner once too many are wrong to pass. It is passed when done with ``TEST_PASS``
+        or more right and the right ones took at most ``MASTER_EFF`` times their pars in
+        total: the mastery gates, measured in one sitting.
+    """
+    taken = records[:TEST_SIZE]
+    right = [r for r in taken if r["ok"] and is_counted(r)]
+    lost = len(taken) - len(right) > TEST_SIZE - TEST_PASS
+    done = len(taken) >= TEST_SIZE or lost
+    par = sum(r["par"] for r in right)
+    within = par > 0 and sum(r["keys"] for r in right) <= MASTER_EFF * par
+    passed = len(taken) >= TEST_SIZE and len(right) >= TEST_PASS and within
+    return {"taken": len(taken), "right": len(right), "done": done, "passed": passed}
+
+
 def review_passed(graph: dict, skill_id: str, record: dict) -> bool:
     """A review passes when ok and keys <= 1.5 x par (time is not graded)."""
     return bool(record["ok"]) and record["keys"] <= REVIEW_KEYS * record["par"]
@@ -119,6 +157,14 @@ def _credit(state: dict, graph: dict, skill_id: str, record: dict):
         return
     if st["status"] in IN_ROTATION and passes_mastery_gate(graph, skill_id, st):
         mark_mastered(st, record["t"])
+    if st["status"] not in MASTERED_LIKE and _completes_passed_test(state, record):
+        mark_mastered(st, record["t"])
+
+
+def _completes_passed_test(state: dict, record: dict) -> bool:
+    """True when ``record`` (already logged) is the last attempt of a passed skill test."""
+    records = skill_test_records(state["log"], record)
+    return len(records) == TEST_SIZE and skill_test_result(records)["passed"]
 
 
 def _grade_review(graph: dict, skill_id: str, st: dict, record: dict):

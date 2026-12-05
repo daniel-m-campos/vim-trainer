@@ -524,6 +524,96 @@ for (const [engine, type] of Object.entries(engines)) {
     console.log(`FAIL  [${engine}] placement gate: ${err.message}`);
   }
   check(engine, "no page errors (placement gate page)", gateErrors.length === 0, gateErrors.join(" | "));
+
+  // Skill test: three clean attempts of m.rel (7j, par 2) bring the offer; t starts a
+  // five-exercise test with no hints and no retries; four right masters the skill.
+  const quiz = await browser.newPage();
+  const quizErrors = [];
+  quiz.on("pageerror", (e) => quizErrors.push(String(e)));
+  try {
+    await quiz.route("**/build/**", (r) => r.fulfill({ status: 404, body: "not found" }));
+    await quiz.goto(url);
+    await quiz.waitForSelector(".choice", { timeout: WAIT });
+    for (let i = 0; i < 6 && (await quiz.evaluate(() => location.hash)) !== "#placement-intro"; i++) {
+      await quiz.keyboard.press("Enter");
+      await quiz.waitForTimeout(150);
+    }
+    await quiz.keyboard.press("x"); // skip placement: stats opens
+    await quiz.waitForFunction(() => location.hash === "#stats" && !!document.querySelector(".sv-cell"), null, { timeout: WAIT });
+    const firstTile = async () => { for (let i = 0; i < 3; i++) await quiz.keyboard.press("h"); };
+    const solving = (role) => quiz.waitForFunction((role) => {
+      const c = window.vimTrainer.current();
+      return c?.phase === "solving" && c.role === role && !!document.activeElement?.closest(".cm-editor");
+    }, role, { timeout: WAIT });
+    await firstTile();
+    const lead = await text(quiz, ".sv-lead");
+    check(engine, "stats offers 't test out' for a skill that is not mastered", lead.includes("test out") && (await text(quiz, ".sv-keys")).includes("test out"), lead);
+    const pill0 = await quiz.locator(".sv-cell .sv-pill").first().innerText();
+    check(engine, "a skill with no attempts shows the level 'untested'", pill0 === "untested", pill0);
+    for (let n = 1; n <= 3; n++) {
+      await quiz.keyboard.press("f");
+      await solving("practice");
+      await waitTask(quiz, "assigns");
+      await quiz.keyboard.type("7j");
+      await waitResult(quiz);
+      if (n < 3) {
+        check(engine, `no test offer after ${n} clean attempt${n === 1 ? "" : "s"}`, (await quiz.locator("#test-offer").count()) === 0);
+        await quiz.keyboard.press("s");
+        await quiz.waitForFunction(() => location.hash === "#stats" && !!document.querySelector(".sv-cell"), null, { timeout: WAIT });
+        await firstTile();
+      }
+    }
+    const offer = await text(quiz, "#test-offer").catch(() => "");
+    check(engine, "three clean attempts in a row bring the test offer", offer.includes("3 clean in a row") && offer.includes("5 exercises"), offer);
+    await quiz.keyboard.press("t");
+    await solving("test");
+    const head = { hdr: await text(quiz, "#hdr-focus"), prog: await text(quiz, "#progress"), rule: await text(quiz, "#test-rule").catch(() => "") };
+    check(engine, "t starts the test: header 'test:', 'test 1 of 5', no hint key", head.hdr.startsWith("test:") && head.prog === "test 1 of 5" && head.rule.includes("no hints"), JSON.stringify(head));
+    await quiz.keyboard.press("F1");
+    const noHint = await text(quiz, "#midhint");
+    check(engine, "F1 gives no hint during a test and does not mark the attempt hinted",
+      noHint.includes("no hints during a test") && (await quiz.evaluate(() => window.vimTrainer.current().hintUsed)) === false, noHint);
+    const notes = [];
+    for (let n = 1; n <= 5; n++) {
+      if (n > 1) {
+        await quiz.keyboard.press(" ");
+        await quiz.waitForFunction((n) => window.vimTrainer.current()?.testAt === n && window.vimTrainer.current().phase === "solving", n, { timeout: WAIT });
+        await solving("test");
+      }
+      if (n === 2) {
+        await quiz.keyboard.press("Escape");
+        await quiz.keyboard.press("Escape");
+      } else await quiz.keyboard.type("7j");
+      await waitResult(quiz);
+      notes.push(await text(quiz, "#test-note"));
+      if (n === 1) {
+        await quiz.keyboard.press("r");
+        const still = await quiz.evaluate(() => ({ phase: window.vimTrainer.current().phase, keys: document.querySelector("#result .keys")?.textContent }));
+        check(engine, "r does not retry a test exercise, and the strip does not offer it", still.phase === "result" && !still.keys.includes("retry"), JSON.stringify(still));
+      }
+    }
+    check(engine, "the strip counts the test: 'You can miss 1 more', then 'No misses left to spare'",
+      notes[0].includes("test 1 of 5: 1 right. You can miss 1 more and still pass.") && notes[1].includes("test 2 of 5: 1 right. No misses left to spare."), notes.join(" | "));
+    const end = await quiz.evaluate(() => {
+      const m = window.vimTrainer.model();
+      const st = m.skills["m.rel"].python;
+      const tagged = m.log.filter((r) => r.test !== undefined);
+      return { status: st.status, n: st.n, days: (st.nextReview - tagged[tagged.length - 1].t) / 86400, tagged: tagged.length, ids: new Set(tagged.map((r) => r.test)).size, open: window.vimTrainer.skillTest() };
+    });
+    check(engine, "four of five right passes the test: the skill is mastered with a review in one day",
+      notes[4].includes("test passed: 4 of 5 right") && end.status === "mastered" && end.n === 8 && end.days === 1 && end.tagged === 5 && end.ids === 1 && end.open === null,
+      `${notes[4]} | ${JSON.stringify(end)}`);
+    await quiz.keyboard.press("s");
+    await quiz.waitForFunction(() => location.hash === "#stats" && !!document.querySelector(".sv-cell"), null, { timeout: WAIT });
+    await firstTile();
+    const after = { pill: await quiz.locator(".sv-cell .sv-pill").first().innerText(), lead: await text(quiz, ".sv-lead"), levels: await text(quiz, ".sv-levels") };
+    check(engine, "the mastered skill shows the level 'solid', has no test to take, and the levels are listed",
+      after.pill === "solid" && !after.lead.includes("test out") && after.levels.includes("second nature"), JSON.stringify(after));
+  } catch (err) {
+    failures++;
+    console.log(`FAIL  [${engine}] skill test: ${err.message}`);
+  }
+  check(engine, "no page errors (skill test page)", quizErrors.length === 0, quizErrors.join(" | "));
   await browser.close();
 }
 
