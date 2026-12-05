@@ -6,7 +6,8 @@ import * as model from "./model/model.ts";
 import type { ExerciseIndex, ModelState, SkillGraph } from "./model/model.ts";
 
 export type { AttemptRecord, ModelState, SkillGraph, SkillState, Status as SkillStatus, SessionSummary } from "./model/model.ts";
-export { applyAttempt, applyPlacement, applyProfile, chooseWarmup, newState, projection, sessionSummary } from "./model/model.ts";
+export { applyAttempt, applyPlacement, applyProfile, chooseWarmup, newState, projection, sessionSummary,
+  skillTestRecords, skillTestResult, MASTER_EFF, TEST_PASS, TEST_SIZE } from "./model/model.ts";
 
 export const chooseFocus = (s: ModelState, lang: string, g: SkillGraph, nowSec: number): string =>
   model.chooseFocus(s, lang, g, nowSec) ?? "";

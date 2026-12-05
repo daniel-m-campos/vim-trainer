@@ -69,6 +69,7 @@ def scenarios(graph: dict) -> dict[str, dict]:
         _exercise_recent_and_weights, _projection_fits, _cross_language, _profile_vscodevim,
         _simulated_fast_sloppy, _simulated_quitter, _forced_locked_skill, _placement_hinted,
         _cross_language_after_placement, _share_cap, _starvation_guard, _second_language_placement,
+        _skill_test_pass, _skill_test_fail,
     ]
     result = {}
     for position, build in enumerate(builders, start=1):
@@ -364,6 +365,31 @@ def _second_language_placement(graph: dict) -> dict:
     return {"description": "A Python placement then a C++ placement with no attempt between: the C++ batch "
                            "leaves Python states untouched, and rebuild replays the two as separate batches.",
             "ops": ops}
+
+
+def _test_ops(skill: str, start: float, outcomes: list[tuple[bool, int]]) -> list[dict]:
+    """applyAttempt ops for one skill test started at ``start``: one (ok, keys) per attempt, par 6."""
+    return [{"op": "applyAttempt", "record": {**rec(start + 20 * i, skill, ok=ok, keys=keys), "test": start}}
+            for i, (ok, keys) in enumerate(outcomes)]
+
+
+def _skill_test_pass(graph: dict) -> dict:
+    ops = _test_ops("o.change", T0, [(True, 6), (True, 7), (False, 14), (True, 6), (True, 8)])
+    ops += [{"op": "diagnose", "skill": "o.change", "lang": PY}, {"op": "digest"}, {"op": "rebuildMatches"},
+            {"op": "chooseFocus", "lang": PY, "now": T0 + 2 * DAY, "seed": 1}]
+    return {"description": "A skill test: five tagged attempts with four right within 1.25 x par master a "
+                           "locked skill on the fifth, with the first review a day later.", "ops": ops}
+
+
+def _skill_test_fail(graph: dict) -> dict:
+    ops = _test_ops("o.change", T0, [(True, 6), (False, 12), (True, 6), (False, 12), (True, 6)])
+    ops += [{"op": "diagnose", "skill": "o.change", "lang": PY}]
+    ops += _test_ops("o.delete", T0 + 500, [(True, 9), (True, 9), (True, 9), (True, 6), (True, 9)])
+    ops += [{"op": "diagnose", "skill": "o.delete", "lang": PY}]
+    ops += _test_ops("t.quote", T0 + 900, [(True, 6), (True, 6), (True, 6), (True, 6)])
+    ops += [{"op": "diagnose", "skill": "t.quote", "lang": PY}, {"op": "digest"}, {"op": "rebuildMatches"}]
+    return {"description": "A skill test that does not master: two misses, five right at 1.4 x par, and "
+                           "a test left after four attempts. The attempts still count as practice.", "ops": ops}
 
 
 def _profile_vscodevim(graph: dict) -> dict:

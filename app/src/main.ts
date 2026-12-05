@@ -45,6 +45,8 @@ const STOP_MS = 15 * 60 * 1000;
 const STOP_COUNT = 40;
 const WARMUPS = 2;
 const PLACEMENT_SIZE = 12;
+/** Clean attempts in a row (right, no hint, keys within the mastery limit) after which the result strip offers a skill test. */
+const CLEAN_RUN = 3;
 
 const langName = (id: string) => LANGS.find(([k]) => k === id)?.[1] ?? id;
 const nowSec = () => Math.round(Date.now()) / 1000;
@@ -53,7 +55,7 @@ const rngSeed = () => crypto.getRandomValues(new Uint32Array(1))[0];
 // --- state ---------------------------------------------------------------------
 
 type View = "onboarding" | "placement-intro" | "practice" | "stats" | "settings" | "summary" | "message" | "loading";
-type Role = "placement" | "warmup" | "practice";
+type Role = "placement" | "warmup" | "practice" | "test";
 /** The views location.hash can name; the hash is the single source of truth for which one shows. */
 type Route = "practice" | "stats" | "settings" | "placement" | "placement-intro";
 const ROUTES: Route[] = ["practice", "stats", "settings", "placement", "placement-intro"];
@@ -71,6 +73,8 @@ interface Result {
   note: string | null;
   /** A correct placement attempt over the key cap (grading.placementPass): logged as not passed. */
   gateNote: string | null;
+  /** Where the skill test stands after this attempt (HTML); null outside a test. */
+  testNote: string | null;
 }
 
 interface Current {
@@ -78,6 +82,8 @@ interface Current {
   skill: string;
   role: Role;
   retry: boolean;
+  /** Position of this exercise in its skill test, from 1; 0 outside a test. */
+  testAt: number;
   hintUsed: boolean;
   editor: EditorHandle;
   phase: "solving" | "result";
@@ -106,6 +112,8 @@ let session = { startMs: Date.now(), sinceT: nowSec(), count: 0, solved: 0, skip
 /** The placement in progress; persist() mirrors it into saved.placement so a reload resumes it. */
 let placement: PlacementProgress | null = null;
 let forced: string | null = null;
+/** The skill test in progress: `id` (its start time) tags its attempts. In memory only: a reload ends it, and its attempts stay as practice. */
+let skillTest: { skill: string; id: number; lang: string } | null = null;
 let afterPlacement = false;
 let announced = ""; // the focus skill the post-placement stats line names; enter drills exactly this one
 let placementMoment = ""; // "placement complete: N skills placed, M mastered." on the stats page after placement
@@ -230,6 +238,68 @@ function pickExercise(skill: string): string {
   return pool[rngSeed() % pool.length];
 }
 
+// --- skill test ------------------------------------------------------------------
+// startSkillTest (t on a stats tile, or on the result strip after CLEAN_RUN clean attempts)
+// -> nextExercise serves TEST_SIZE exercises of the skill with role "test" -> finish tags
+// each record with the test id; the model masters the skill on the one that completes a
+// passed test, and testProgress words the result strip.
+
+/** A test can start for `skill`: it has exercises here and is not mastered in this language. */
+function canTest(skill: string): boolean {
+  if (!placed() || placement || !available().has(skill)) return false;
+  return !["mastered", "review"].includes(skillState(skill)?.status ?? "locked");
+}
+
+/** The attempts logged so far in the open skill test. */
+function testRecords(): AttemptRecord[] {
+  return skillTest ? M.skillTestRecords(saved.model.log, { test: skillTest.id, skill: skillTest.skill, lang: skillTest.lang }) : [];
+}
+
+/** The result strip offers a test: the last CLEAN_RUN counted attempts of `skill` were clean and none was a test's. */
+function testOffer(skill: string): boolean {
+  if (skillTest || !canTest(skill)) return false;
+  const last = counted(skill).slice(-CLEAN_RUN);
+  return last.length === CLEAN_RUN && last.every((r) => r.ok && r.test === undefined && r.keys <= M.MASTER_EFF * r.par);
+}
+
+/** Start a skill test and show its first exercise; an open exercise is dropped unlogged. */
+function startSkillTest(skill: string): void {
+  if (!canTest(skill)) return;
+  skillTest = { skill, id: nowSec(), lang: S().lang };
+  forced = null;
+  afterPlacement = false;
+  cur?.editor.destroy();
+  cur = null;
+  summaryData = null;
+  if (hashRoute() === "practice") resumeExercise();
+  else redirect("practice"); // render -> resumeExercise
+}
+
+/** An exercise for the open test: one never attempted if there is one, else unseen this session, else unused in this test. */
+function pickTestExercise(skill: string): string {
+  const ids = index.langs[S().lang]?.skills[skill]?.ids ?? [];
+  const logged = new Set(saved.model.log.map((r) => r.ex));
+  const used = new Set(testRecords().map((r) => r.ex));
+  const pools = [ids.filter((i) => !logged.has(i) && !session.seen.has(i)), ids.filter((i) => !session.seen.has(i)), ids.filter((i) => !used.has(i)), ids];
+  const pool = pools.find((p) => p.length) ?? [];
+  return pool.length ? pool[rngSeed() % pool.length] : "";
+}
+
+/** The result strip's line for the open test after an attempt was logged, and whether the test is over. */
+function testProgress(): { html: string; done: boolean } {
+  const r = M.skillTestResult(testRecords());
+  const keys = code(skillInfo(skillTest?.skill ?? "").keys);
+  if (r.passed) return { done: true, html: `test passed: ${r.right} of ${M.TEST_SIZE} right. ${keys} is mastered, and its first review is due tomorrow.` };
+  if (r.done) {
+    const why = r.right < M.TEST_PASS
+      ? `${r.right} of ${r.taken} right, and a pass needs ${M.TEST_PASS} of ${M.TEST_SIZE}`
+      : `${r.right} right, but in more than ${M.MASTER_EFF} times par in keys`;
+    return { done: true, html: `test not passed: ${why}. Nothing is lost: these attempts count as practice, and ${keys} stays in rotation.` };
+  }
+  const spare = M.TEST_SIZE - M.TEST_PASS - (r.taken - r.right);
+  return { done: false, html: `test ${r.taken} of ${M.TEST_SIZE}: ${r.right} right. ${spare > 0 ? `You can miss ${spare} more and still pass.` : "No misses left to spare."}` };
+}
+
 function warmupSkill(): string | null {
   try {
     const w = M.chooseWarmup(saved.model, S().lang, graph);
@@ -309,7 +379,7 @@ function renderHeader(): void {
   $("#hdr-ctx").innerHTML = onboarding && onboard.step === 0 ? "" : `${esc(langName(S().lang).toLowerCase())} &middot; ${esc(S().profile)}`;
   const info = cur && view === "practice" ? skillInfo(cur.skill) : null;
   // A warm-up is not the focus skill: say so, so the header never names a skill the exercise is not (QA #4).
-  const label = cur?.role === "warmup" ? "warm-up" : "focus";
+  const label = cur?.role === "warmup" ? "warm-up" : cur?.role === "test" ? "test" : "focus";
   $("#hdr-focus").innerHTML = info ? `${label}: ${code(info.keys)} &nbsp;${esc(info.name)}` : "";
   renderNav();
 }
@@ -346,6 +416,7 @@ function renderModeline(): void {
     progress = `placement ${Math.min(n, placement.queue.length)} of ${placement.queue.length}`;
   }
   else if (cur.role === "warmup") progress = `warm-up ${WARMUPS - session.warmupsLeft} of ${WARMUPS}`;
+  else if (cur.role === "test") progress = `test ${cur.testAt} of ${M.TEST_SIZE}`;
   else progress = `exercise ${session.count + (cur.phase === "solving" && !cur.retry ? 1 : 0)} of session`;
   if (cur.retry) progress += " (retry)";
   $("#progress").textContent = progress;
@@ -362,7 +433,7 @@ function renderSolvingFooter(): void {
       <span>confidence ${c.toFixed(2)}</span>
       <span>${st?.n ?? 0} reps</span>
       <span>trend ${trend(cur.skill)}</span>
-      <span class="keys"><span><kbd>F1</kbd> hint</span><span class="giveup" id="giveup">${GIVEUP_IDLE}</span></span>
+      <span class="keys">${cur.role === "test" ? `<span id="test-rule">test: no hints, no retries</span>` : `<span><kbd>F1</kbd> hint</span>`}<span class="giveup" id="giveup">${GIVEUP_IDLE}</span></span>
     </div>
     <div class="hint midhint" id="midhint" hidden></div>
     <div class="note nudge" id="nudge" hidden></div>${brokeHtml()}`;
@@ -406,6 +477,7 @@ function targetLineHtml(ex: Exercise, at: [number, number]): string {
 
 function revealMidHint(): void {
   if (!cur || cur.phase !== "solving") return;
+  if (cur.role === "test") return showMidNote("no hints during a test.");
   const hints = exerciseHints(cur.ex);
   const text = hints[0]?.text ?? `the target is highlighted; ${skillInfo(cur.skill).keys} is the skill being drilled.`;
   cur.hintUsed = true; // logged: a hinted attempt does not move confidence
@@ -435,6 +507,9 @@ function renderResult(): void {
   const beat = r.ok && r.band === "beat" ? `<span class="beat">you beat par: ${r.keys} vs ${ex.par.count}</span>` : "";
   let extra = brokeHtml();
   if (r.gateNote) extra += `<div class="note gate">${esc(r.gateNote)}</div>`;
+  if (r.testNote) extra += `<div class="note test" id="test-note">${r.testNote}</div>`;
+  else if (cur.role === "practice" && testOffer(cur.skill))
+    extra += `<div class="note test" id="test-offer">${CLEAN_RUN} clean in a row. <kbd>t</kbd> takes the test for ${code(skillInfo(cur.skill).keys)}: ${M.TEST_SIZE} exercises, and ${M.TEST_PASS} right masters it.</div>`;
   if (r.hint) extra += `<div class="hint">${esc(r.hint)}</div>`;
   if (!r.ok && r.diff) {
     extra += `<pre class="diff" aria-label="expected buffer diff">${r.diff
@@ -463,7 +538,7 @@ function renderResult(): void {
   const src = sourceLine(ex);
   const keys = cur.flagging
     ? flagPickerHtml()
-    : `<div class="keys"><span><kbd>space</kbd> ${nextLabel}</span><span><kbd>r</kbd> retry</span><span><kbd>?</kbd> hint</span><span><kbd>!</kbd> flag</span><span><kbd>q</kbd> end session</span></div>`;
+    : `<div class="keys"><span><kbd>space</kbd> ${nextLabel}</span>${cur.role === "test" ? "" : `<span><kbd>r</kbd> retry</span>`}<span><kbd>?</kbd> hint</span><span><kbd>!</kbd> flag</span><span><kbd>q</kbd> end session</span></div>`;
   $("#foot").innerHTML = `
     <div class="result" id="result">
       <div class="row1">${status}${beat}${you}${par}</div>
@@ -568,7 +643,7 @@ function mountExercise(ex: Exercise, skill: string, role: Role, retry: boolean):
   if (hashRoute() !== want) history.replaceState(null, "", `#${want}`); // a load that finished after a route change
   show("practice");
   const editor = mountEditor($("#code"), ex, { relativeNumbers: S().relativeNumbers, escape: S().escape });
-  const me: Current = { ex, skill, role, retry, hintUsed: false, editor, phase: "solving", result: null, showAllHints: false, record: null, flagging: false, flagReason: null, flagged: null, flagUrl: "", flagBlocked: false, nudged: false };
+  const me: Current = { ex, skill, role, retry, testAt: role === "test" ? testRecords().length + 1 : 0, hintUsed: false, editor, phase: "solving", result: null, showAllHints: false, record: null, flagging: false, flagReason: null, flagged: null, flagUrl: "", flagBlocked: false, nudged: false };
   cur = me;
   session.seen.add(ex.id);
   renderHeader();
@@ -618,6 +693,7 @@ function finish(me: Current, ok: boolean, snap: Snapshot): void {
     hint: me.hintUsed, retry: me.retry, undo: rec.undoCount(),
     seq: replayKeys(tokens), beatPar: ok && keys < me.ex.par.count,
   };
+  if (me.role === "test" && skillTest) record.test = skillTest.id;
   // Placement: a correct answer far over par is not evidence of the skill (QA #8).
   let gateNote: string | null = null;
   if (me.role === "placement") {
@@ -637,6 +713,7 @@ function finish(me: Current, ok: boolean, snap: Snapshot): void {
       ? "a : command was required: the buffer already matched, but this drill counts only an Ex command (the par uses one)."
       : null,
     gateNote,
+    testNote: null,
   };
   me.phase = "result";
 
@@ -645,11 +722,16 @@ function finish(me: Current, ok: boolean, snap: Snapshot): void {
       placement.records.push(record);
       placement.i++;
     }
-  } else if (me.role === "practice") {
+  } else if (me.role === "practice" || me.role === "test") {
     try {
       saved.model = M.applyAttempt(saved.model, record, graph);
     } catch (err) {
       console.error("applyAttempt failed", err);
+    }
+    if (me.role === "test" && skillTest) {
+      const progress = testProgress();
+      me.result.testNote = progress.html;
+      if (progress.done) skillTest = null; // the next exercise is ordinary practice again
     }
   } // warm-ups are not counted
   if (me.role !== "placement") {
@@ -695,18 +777,19 @@ async function nextExercise(): Promise<void> {
     ({ skill, id } = placement.queue[placement.i]);
     role = "placement";
   } else {
-    const w = session.warmupsLeft > 0 && !forced ? warmupSkill() : null;
+    if (skillTest && (skillTest.lang !== lang || !available().has(skillTest.skill))) skillTest = null;
+    const w = session.warmupsLeft > 0 && !forced && !skillTest ? warmupSkill() : null;
     if (w) {
       skill = w;
       role = "warmup";
       session.warmupsLeft--;
     } else {
       session.warmupsLeft = 0;
-      skill = forced && available().has(forced) ? forced : focusSkill();
+      skill = skillTest ? skillTest.skill : forced && available().has(forced) ? forced : focusSkill();
       forced = null;
-      role = "practice";
+      role = skillTest ? "test" : "practice";
     }
-    id = pickExercise(skill);
+    id = role === "test" ? pickTestExercise(skill) : pickExercise(skill);
   }
   if (!skill || !id) {
     showMessage("No exercises for this language yet", `There is no content for ${langName(lang)} in build/. Pick another language in settings (,).`);
@@ -791,6 +874,7 @@ function finishPlacement(): void {
 
 function endSession(): void {
   if (placement) return finishPlacement();
+  skillTest = null; // a test left unfinished: its attempts stay as practice
   const sum = (() => {
     try {
       return M.sessionSummary(saved.model, session.sinceT, graph);
@@ -906,6 +990,8 @@ function renderStats(): void {
       afterPlacement = false;
       forceSkill(id);
     },
+    onTest: startSkillTest,
+    canTest,
   });
 }
 
@@ -1070,6 +1156,7 @@ function onLangChange(): void {
     cur = null;
   }
   langChanged = true;
+  skillTest = null;
   const ended = was ? `${langName(was.lang)} placement ended early with ${was.n} exercise${was.n === 1 ? "" : "s"}. ` : "";
   if (!placed()) settingsMsg = `${ended}${langName(S().lang)} is new here: Esc opens its placement (x skips it).`;
   else if (ended) settingsMsg = ended;
@@ -1264,7 +1351,8 @@ function onKey(e: KeyboardEvent): void {
         }
         if (k === "!") handled(), openFlagPicker();
         else if (k === " "|| k === "Enter") handled(), advance();
-        else if (k === "r") handled(), mountExercise(cur.ex, cur.skill, cur.role, true);
+        else if (k === "r" && cur.role !== "test") handled(), mountExercise(cur.ex, cur.skill, cur.role, true);
+        else if (k === "t" && cur.role === "practice" && testOffer(cur.skill)) handled(), startSkillTest(cur.skill);
         else if (k === "q") handled(), endSession();
         else if (k === "?") handled(), (cur.showAllHints = !cur.showAllHints), renderResult();
         else if (k === "s") handled(), navigate("stats");
@@ -1344,14 +1432,14 @@ declare global {
   interface Window {
     vimTrainer: {
       saved: () => Saved; model: () => ModelState; current: () => Current | null; placementSkills: () => string[];
-      placement: () => PlacementProgress | null;
+      placement: () => PlacementProgress | null; skillTest: () => { skill: string; id: number; lang: string } | null;
     };
   }
 }
 // Test hook for the e2e suites; placementSkills lists the open placement's queued skills.
 window.vimTrainer = {
   saved: () => saved, model: () => saved.model, current: () => cur, placementSkills: () => placement?.queue.map((q) => q.skill) ?? [],
-  placement: () => placement,
+  placement: () => placement, skillTest: () => skillTest,
 };
 
 boot().catch((err) => {
