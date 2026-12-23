@@ -49,10 +49,42 @@ is reported but not counted).
 Keys: in the editor every key goes to Vim, except `F1` (hint). `Esc Esc` in normal mode gives up.
 On the result strip: `space` next, `r` retry, `?` hints, `!` flag, `q` end session,
 `s` stats, `,` settings. Stats (`src/stats/`): `tab` / `1` `2` `3` skills grid / progress / sessions,
-`h` `j` `k` `l` move, `enter` history chart, `f` drill this next, `Esc` back. Straight after placement
+`h` `j` `k` `l` move, `enter` history chart, `f` drill this next, `t` test out of the selected skill, `Esc` back. Straight after placement
 `enter` starts the session. Browser Back and Forward move between the same views (see Reading note: routing). `stats-demo.html` renders the view on a simulated learner (`npm run e2e:stats`).
 
 State lives in `localStorage["vim-trainer.v1"]`; export/import JSON in settings.
+
+## Reading note: skill test and levels
+
+A skill test lets a player master a skill in one sitting (model decision 20). It starts from
+`t` on a stats tile, or from `t` on the result strip once the last three counted attempts
+of the skill were right within 1.25x par (`testOffer`, `CLEAN_RUN`). The code path in `src/main.ts`:
+
+1. `startSkillTest(skill)` sets `skillTest = { skill, id, lang }`, where `id` is the start time.
+2. `nextExercise` serves the skill with role `"test"` and no warm-up. `pickTestExercise` prefers
+   exercises the log has never seen.
+3. `revealMidHint` and the `r` key do nothing in a test, so no attempt is hinted or retried.
+4. `finish` writes `record.test = skillTest.id` and calls `M.applyAttempt`. The model masters
+   the skill on the attempt that completes a passed test.
+5. `testProgress` words the strip ("test 2 of 5: 1 right. No misses left to spare.") and
+   `finish` clears `skillTest` when the test is over, so the next exercise is practice again.
+
+`skillTest` is kept in memory only. A reload, `q` or a language change ends the test, and
+the attempts it logged stay as practice.
+
+Levels (`src/stats/levels.ts`) are names over what the model already stores, so nothing new is saved:
+
+| level | when |
+|---|---|
+| untested | no attempts in this language |
+| learning | in practice, confidence below 0.5 |
+| practiced | in practice, confidence 0.5 or more |
+| solid | mastered, 0 or 1 reviews passed (next review in 1 or 2 days) |
+| fluent | 2 or 3 reviews passed (4 or 8 days) |
+| automatic | 4 or 5 reviews passed (16 or 32 days) |
+| second nature | 6 or more reviews passed (60 days) |
+
+The stats tile's pill shows the level, and the history card adds what it means ("reviewed every 4 days").
 
 ## Reading guide: the flag code path
 

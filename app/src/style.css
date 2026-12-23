@@ -103,6 +103,7 @@ code { font-family: var(--mono); font-size: .93em; }
 .note.nudge { color: var(--accent); margin-top: 6px; }
 .note.broke { color: var(--fail); }
 .note.gate { color: var(--accent); }
+.note.test { color: var(--accent); }
 .page .version { margin-top: 18px; }
 .tabs { display: flex; gap: 18px; margin: 10px 0 4px; font-size: 13.5px; color: var(--muted); }
 .tabs .on { color: var(--fg); border-bottom: 2px solid var(--accent); }

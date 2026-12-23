@@ -25,6 +25,11 @@ export interface AttemptRecord {
   hint: boolean;
   retry: boolean;
   undo: number;
+  /**
+   * Set on the attempts of a skill test (the test's start time). They count like any other
+   * attempt, and the one that completes a passed test masters the skill (skillTestResult).
+   */
+  test?: number;
   /** Set by applyPlacement on the records it logs, so rebuild() can replay them. */
   placement?: boolean;
   /** The keys the player typed, normalised (grading displayKeys); the model ignores it. */
@@ -137,6 +142,10 @@ export const MASTER_N = 8;
 export const MASTER_ACC = 0.9;
 export const MASTER_EFF = 1.25;
 export const EFF_FLOOR = 0.5;
+// A skill test: TEST_SIZE attempts in one sitting, tagged with one test id. TEST_PASS of them
+// right, with their keys within MASTER_EFF times their pars, masters the skill at once.
+export const TEST_SIZE = 5;
+export const TEST_PASS = 4;
 export const MIN_ACTIVE = 4;
 export const MAX_ACTIVE = 7;
 export const REVIEW_P = 0.2;
@@ -388,7 +397,7 @@ export function diagnose(state: ModelState, skillId: string, lang: string, graph
   };
 }
 
-function intervalDays(reviewsPassed: number): number {
+export function intervalDays(reviewsPassed: number): number {
   if (reviewsPassed >= 6) return MAX_INTERVAL_DAYS;
   return Math.min(1 << reviewsPassed, MAX_INTERVAL_DAYS);
 }
@@ -559,6 +568,34 @@ export function rebuild(log: AttemptRecord[], graph: SkillGraph): ModelState {
   return state;
 }
 
+/**
+ * The attempts of the skill test `record` belongs to, in log order: same test id, skill and
+ * language. Empty when `record` is not a test attempt.
+ */
+export function skillTestRecords(log: AttemptRecord[], record: Pick<AttemptRecord, 'test' | 'skill' | 'lang'>): AttemptRecord[] {
+  if (record.test === undefined || record.test === null) return [];
+  return log.filter((r) => r.test === record.test && r.skill === record.skill && r.lang === record.lang);
+}
+
+export interface SkillTestResult { taken: number; right: number; done: boolean; passed: boolean }
+
+/**
+ * Where a skill test stands after `records` (its attempts so far). An attempt is right when
+ * it is ok and counted (no hint, no retry). The test is done after TEST_SIZE attempts, or
+ * sooner once too many are wrong to pass. It is passed when done with TEST_PASS or more right
+ * and the right ones took at most MASTER_EFF times their pars in total.
+ */
+export function skillTestResult(records: AttemptRecord[]): SkillTestResult {
+  const taken = records.slice(0, TEST_SIZE);
+  const right = taken.filter((r) => r.ok && isCounted(r));
+  const lost = taken.length - right.length > TEST_SIZE - TEST_PASS;
+  const done = taken.length >= TEST_SIZE || lost;
+  const par = right.reduce((sum, r) => sum + r.par, 0);
+  const within = par > 0 && right.reduce((sum, r) => sum + r.keys, 0) <= MASTER_EFF * par;
+  const passed = taken.length >= TEST_SIZE && right.length >= TEST_PASS && within;
+  return { taken: taken.length, right: right.length, done, passed };
+}
+
 /** A review passes when ok and keys <= 1.5 x par (time is not graded). */
 export function reviewPassed(_graph: SkillGraph, _skillId: string, record: AttemptRecord): boolean {
   return record.ok && record.keys <= REVIEW_KEYS * record.par;
@@ -577,6 +614,11 @@ function credit(state: ModelState, graph: SkillGraph, skillId: string, record: A
   }
   if (IN_ROTATION.includes(st.status) && failingGates(graph, skillId, st).length === 0) {
     markMastered(st, record.t);
+  }
+  if (!MASTERED_LIKE.includes(st.status)) {
+    // The attempt (already logged) that completes a passed skill test masters the skill.
+    const records = skillTestRecords(state.log, record);
+    if (records.length === TEST_SIZE && skillTestResult(records).passed) markMastered(st, record.t);
   }
 }
 

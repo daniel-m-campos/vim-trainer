@@ -34,7 +34,10 @@ divergence to a few keys.
 **Adaptive model** (`model/` in Python, `app/src/model/` in TypeScript). Each skill
 tracks a keys-per-par EMA and recent accuracy (time is charted but not graded, because
 the clock includes reading the task). A skill is mastered when it is within 1.25x of par
-and at least 90 % accurate over enough samples.
+and at least 90 % accurate over enough samples. A skill test is the short way there:
+five exercises in one sitting with no hints and no retries, and four right within 1.25x
+of par masters the skill at once. The stats screen names a level for every skill, from
+untested to second nature.
 Focus goes to the weakest skills, with rules that keep one stuck skill from taking over a
 session; mastered skills come back on a spaced-review schedule. A 12-exercise placement
 test seeds the model. The Python and TypeScript halves are kept identical by shared

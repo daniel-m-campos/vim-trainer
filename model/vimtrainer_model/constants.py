@@ -24,6 +24,10 @@ MASTER_N: Final = 8
 MASTER_ACC: Final = 0.9
 MASTER_EFF: Final = 1.25
 EFF_FLOOR: Final = 0.5
+# A skill test: TEST_SIZE attempts in one sitting, tagged with one test id. TEST_PASS of them
+# right, with their keys within MASTER_EFF times their pars, masters the skill at once.
+TEST_SIZE: Final = 5
+TEST_PASS: Final = 4
 
 MIN_ACTIVE: Final = 4
 MAX_ACTIVE: Final = 7

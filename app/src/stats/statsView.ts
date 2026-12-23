@@ -16,6 +16,7 @@ import { esc } from "../dom.ts";
 import { skillInfo } from "../skills.ts";
 import type { SessionRecord } from "../types.ts";
 import { stepChart, timeChart, type Point } from "./charts.ts";
+import { LEVELS, levelOf } from "./levels.ts";
 
 export type StatsTab = "skills" | "progress" | "sessions";
 
@@ -28,6 +29,10 @@ export interface StatsViewOptions {
   onSelect: (index: number, skillId: string) => void;
   /** "Drill this": the caller makes the skill the next focus. */
   onForce: (skillId: string) => void;
+  /** "Test out": the caller starts a skill test (five exercises that can master the skill at once). */
+  onTest?: (skillId: string) => void;
+  /** Whether a test can start for the skill (not mastered yet); default never. */
+  canTest?: (skillId: string) => boolean;
   onTab?: (tab: StatsTab) => void;
   /** Focus skill to outline; default M.chooseFocus at `now`. Pass "" for none. */
   focus?: string | null;
@@ -207,8 +212,8 @@ function bar(row: SkillRow): string {
   return `<span class="sv-bar" aria-hidden="true"><i style="width:${pct(row.confidence)}%"></i>${marker}</span>`;
 }
 
-// Pill label: "locked" with no attempts reads as a gate, but f drills any skill, so say "untested".
-export const pillText = (row: Pick<SkillRow, "status" | "st">): string => (row.status === "locked" && !row.st?.n ? "untested" : row.status);
+// Pill label: the skill's level (levels.ts). A skill with no attempts reads "untested", never "locked": f drills any skill.
+export const pillText = (row: Pick<SkillRow, "status" | "st">): string => levelOf(row.status, row.st).name;
 
 function cell(row: SkillRow, i: number, focus: string, selected: number, times: number[]): string {
   const info = skillInfo(row.id);
@@ -218,9 +223,11 @@ function cell(row: SkillRow, i: number, focus: string, selected: number, times: 
     <div class="sv-cell-top">${code(info.keys)}${row.id === focus ? `<span class="sv-focus-tag">focus</span>` : ""}</div>
     <div class="sv-name">${esc(info.name)}</div>
     <div class="sv-conf">${bar(row)}<span class="sv-num">${row.confidence.toFixed(2)}</span></div>
-    <div class="sv-meta"><span class="sv-num">n ${row.st?.n ?? 0}</span><span class="sv-pill sv-pill-${row.status}">${pillText(row)}</span>${trend}</div>
+    <div class="sv-meta"><span class="sv-num">n ${row.st?.n ?? 0}</span><span class="sv-pill sv-pill-${row.status}" title="${esc(levelOf(row.status, row.st).note)}">${pillText(row)}</span>${trend}</div>
   </div>`;
 }
+
+const TEST_KEY = `<span><kbd>t</kbd> test out: ${M.TEST_PASS} of ${M.TEST_SIZE} right masters it</span>`;
 
 function caption(id: string, h: History): string {
   const k = code(keysOf(id));
@@ -243,10 +250,11 @@ function diagnosisLine(state: ModelState, graph: SkillGraph, id: string, lang: s
     `speed <span class="sv-num">${d.speed.toFixed(2)}</span>x target (not graded)`,
   ].join(" &middot; ");
   const gates = d.failing.length ? `not mastered yet: ${d.failing.join(", ")}` : "all mastery gates met";
-  return `${parts}<br><span class="sv-muted">${gates}</span>`;
+  const level = levelOf(statusOf(state, graph, id, lang), state.skills[id]?.[lang]);
+  return `${parts}<br><span class="sv-muted">level ${level.rank} of ${LEVELS.length - 1}, ${esc(level.name)}: ${esc(level.note)} &middot; ${gates}</span>`;
 }
 
-function card(state: ModelState, graph: SkillGraph, id: string, lang: string, role: string, detail: boolean): string {
+function card(state: ModelState, graph: SkillGraph, id: string, lang: string, role: string, detail: boolean, testable = false): string {
   const info = skillInfo(id);
   const h = skillHistory(state, graph, id, lang);
   const status = statusOf(state, graph, id, lang);
@@ -258,10 +266,10 @@ function card(state: ModelState, graph: SkillGraph, id: string, lang: string, ro
       <p class="sv-caption">${caption(id, h)}</p>`
     : `<p class="sv-empty">no correct attempts yet${status === "locked" ? "; press <kbd>f</kbd> to drill it anyway" : ""}.</p>`;
   return `<section class="sv-card${detail ? " sv-detail" : ""}" data-skill="${esc(id)}">
-    <header>${code(info.keys)} <span>${esc(info.name)}</span>${role ? ` <span class="sv-role">${esc(role)}</span>` : ""}<span class="sv-pill sv-pill-${status}">${status}</span></header>
+    <header>${code(info.keys)} <span>${esc(info.name)}</span>${role ? ` <span class="sv-role">${esc(role)}</span>` : ""}<span class="sv-pill sv-pill-${status}">${esc(levelOf(status, state.skills[id]?.[lang]).name)}</span></header>
     ${detail ? `<p class="sv-diag">${diagnosisLine(state, graph, id, lang)}</p>` : ""}
     ${charts}
-    ${detail ? `<p class="sv-keys"><span><kbd>f</kbd> drill this next</span><span><kbd>esc</kbd> close</span></p>` : ""}
+    ${detail ? `<p class="sv-keys"><span><kbd>f</kbd> drill this next</span>${testable ? TEST_KEY : ""}<span><kbd>esc</kbd> close</span></p>` : ""}
   </section>`;
 }
 
@@ -334,13 +342,14 @@ export function renderStatsView(
         hasSel ||= i === selected;
       }
       html += `<section class="sv-tier"><h3>${tierTitle(graph, tier)}</h3><div class="sv-grid" role="row">${cells}</div></section>`;
-      if (detail && hasSel && rows[selected]) html += card(state, graph, rows[selected].id, lang, rows[selected].id === focus ? "focus" : "history", true);
+      if (detail && hasSel && rows[selected]) html += card(state, graph, rows[selected].id, lang, rows[selected].id === focus ? "focus" : "history", true, testable(rows[selected].id));
     }
     const sel = rows[selected];
     const lead = sel
-      ? `<p class="sv-lead"><kbd>enter</kbd> history of ${code(keysOf(sel.id))} &middot; <kbd>f</kbd> drill ${code(keysOf(sel.id))} next${rows.some((r) => pillText(r) === "untested") ? " &middot; untested skills can be drilled too" : ""}</p>`
+      ? `<p class="sv-lead"><kbd>enter</kbd> history of ${code(keysOf(sel.id))} &middot; <kbd>f</kbd> drill ${code(keysOf(sel.id))} next${testable(sel.id) ? ` &middot; <kbd>t</kbd> test out of it` : ""}${rows.some((r) => pillText(r) === "untested") ? " &middot; untested skills can be drilled too" : ""}</p>`
       : `<p class="sv-empty">no skills to show.</p>`;
-    return `${lead}<div class="sv-tiers" role="grid">${html}</div>`;
+    const levels = `<p class="sv-levels sv-muted">levels: ${LEVELS.join(" &middot; ")}. A mastered skill climbs one level for every two reviews it passes.</p>`;
+    return `${lead}<div class="sv-tiers" role="grid">${html}</div>${levels}`;
   }
 
   function progressTab(): string {
@@ -356,11 +365,16 @@ export function renderStatsView(
     const body = tab === "skills" ? skillsTab() : tab === "progress" ? progressTab() : sessionsTable(sessions());
     const keys =
       tab === "skills"
-        ? `<span><kbd>h</kbd><kbd>j</kbd><kbd>k</kbd><kbd>l</kbd> move</span><span><kbd>enter</kbd> history</span><span><kbd>f</kbd> drill this next</span><span><kbd>tab</kbd> next view</span>`
+        ? `<span><kbd>h</kbd><kbd>j</kbd><kbd>k</kbd><kbd>l</kbd> move</span><span><kbd>enter</kbd> history</span><span><kbd>f</kbd> drill this next</span>${opts.onTest ? `<span><kbd>t</kbd> test out</span>` : ""}<span><kbd>tab</kbd> next view</span>`
         : `<span><kbd>tab</kbd> next view</span><span><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> jump to view</span>`;
     root.innerHTML = `<div class="sv" data-tab="${tab}"><nav class="sv-tabs" role="tablist">${tabs}</nav><div class="sv-body">${body}</div><p class="sv-keys">${keys}</p></div>`;
     root.querySelector(".sv-sel")?.scrollIntoView?.({ block: "nearest" });
     if (detail) root.querySelector(".sv-detail")?.scrollIntoView?.({ block: "nearest" });
+  }
+
+  /** A test can start for the skill: the caller offers tests and allows this one. */
+  function testable(id: string): boolean {
+    return !!opts.onTest && (opts.canTest?.(id) ?? false);
   }
 
   function select(i: number): void {
@@ -456,6 +470,10 @@ export function renderStatsView(
       case "f":
         if (!rows[selected]) return false;
         opts.onForce(rows[selected].id);
+        return true;
+      case "t":
+        if (!rows[selected] || !testable(rows[selected].id)) return false;
+        opts.onTest!(rows[selected].id);
         return true;
       case "Escape":
         if (!detail) return false;

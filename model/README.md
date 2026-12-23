@@ -212,6 +212,22 @@ composite. The pipeline should list composites under each skill they tag (it emi
     Mastery needs `n >= 8`, `acc >= 0.9` and `effEma <= 1.25` (no speed gate); a review
     passes when correct and within 1.5x par (no time bar). `timeEma` is still kept and
     `diagnose` still reports `speed`, for the stats screen only.
+20. **A skill test masters in one sitting.** The gates above need 8 attempts, and the
+    accuracy and efficiency averages move slowly, so a player who already knows a skill
+    waits tens of exercises for it to leave rotation. A skill test is `TEST_SIZE` (5)
+    attempts whose records carry the same `test` id (the test's start time). They are
+    credited like any other attempt. The attempt that completes the test also masters
+    the skill when the test is passed: at least `TEST_PASS` (4) right, and the keys of
+    the right ones at most `MASTER_EFF` (1.25) times their pars in total. A hinted or
+    retried attempt is not right. Mastery from a test starts like any other, with the
+    first review after 1 day, which is what catches a lucky pass: a failed review puts
+    the skill back in rotation. A failed or unfinished test changes nothing beyond the
+    attempts it logged. `skill_test_result` reports `taken`, `right`, `done` (also true
+    once two are wrong) and `passed`. Because the tag is on the logged records,
+    `rebuild` replays a test with no extra state. Example: right, right, wrong, right,
+    right with 6, 7, 6 and 8 keys on par 6 is 27 keys against a limit of 30, so the
+    fifth attempt masters the skill. Vectors `27_skill_test_pass` and
+    `28_skill_test_fail` check both mirrors.
 
 ## Simulation results (`simulate.py`)
 
